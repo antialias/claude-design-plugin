@@ -5,7 +5,7 @@ Each class is a list of providers (members) the proxy walks in order for a pictu
 per class and per member, who can draw now and what each accepts; this prints one compact block per
 class:
 
-    images (default): <who can draw now>
+    image (default): <who can draw now>
       accepts: <what the class accepts>
       - gpt/gpt-image-2 [no]: <why>
         accepts: <what this member accepts>

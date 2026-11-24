@@ -88,7 +88,7 @@ class Wrapper(unittest.TestCase):
     def test_a_dry_run_needs_no_proxy(self):
         r = run([WRAPPER, "generate", "--prompt", "x", "--dry-run"], env=dict(without_proxy(), IMAGEGEN_BACKEND="subscription"))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("imagegen: via switch proxy none (dry-run only); it picks the provider and model for each image", r.stderr)
+        self.assertIn("imagegen: via switch proxy none (dry-run only), class image; it picks the provider and model", r.stderr)
 
     @unittest.skipUnless(shutil.which("uv"), "needs uv")
     def test_the_backend_follows_the_environment_when_unset(self):
@@ -98,7 +98,7 @@ class Wrapper(unittest.TestCase):
         env = dict(without_proxy(), CLAUDE_SWITCH_PARENT_HTTPS_PROXY="http://127.0.0.1:9")
         r = run([WRAPPER, "generate", "--prompt", "x", "--dry-run"], env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("imagegen: via switch proxy http://127.0.0.1:9;", r.stderr)
+        self.assertIn("imagegen: via switch proxy http://127.0.0.1:9, class image;", r.stderr)
 
     def test_the_chatgpt_backends_refuse_a_callers_model(self):
         """codex and the switch proxy choose the model; a caller names a class, never a model."""
@@ -113,7 +113,7 @@ class Wrapper(unittest.TestCase):
                     self.assertEqual(
                         r.stderr,
                         f"imagegen: --model is not taken on the {backend} backend, which chooses the model itself; "
-                        "on the switch proxy, name an image class with --class (images, images-runway, images-chatgpt)\n",
+                        "on the switch proxy, name an image class with --class (image, image-best, image-draft, gpt-image-2)\n",
                     )
                     self.assertEqual(r.stdout, "")
 
@@ -152,9 +152,9 @@ class Wrapper(unittest.TestCase):
     def test_a_class_outside_the_switch_proxy_is_an_error(self):
         for backend in ("codex", "api"):
             for args, env in (
-                (["--class", "images-runway"], {}),
-                (["--class=images-runway"], {}),
-                ([], {"IMAGEGEN_CLASS": "images-runway"}),
+                (["--class", "image-best"], {}),
+                (["--class=image-best"], {}),
+                ([], {"IMAGEGEN_CLASS": "image-best"}),
             ):
                 with self.subTest(backend=backend, args=args, env=env):
                     r = run(
@@ -178,14 +178,14 @@ class Wrapper(unittest.TestCase):
     def test_the_class_flag_never_reaches_the_vendored_script(self):
         """image_gen.py rejects flags it does not know; the wrapper takes --class out wherever it is."""
         for args in (
-            ["--class", "images-runway", "generate", "--prompt", "x", "--dry-run", "--no-augment"],
-            ["generate", "--class", "images-runway", "--prompt", "x", "--dry-run", "--no-augment"],
-            ["generate", "--prompt", "x", "--dry-run", "--no-augment", "--class=images-runway"],
+            ["--class", "image-best", "generate", "--prompt", "x", "--dry-run", "--no-augment"],
+            ["generate", "--class", "image-best", "--prompt", "x", "--dry-run", "--no-augment"],
+            ["generate", "--prompt", "x", "--dry-run", "--no-augment", "--class=image-best"],
         ):
             with self.subTest(args=args):
                 r = run([WRAPPER, *args], env=dict(without_proxy(), IMAGEGEN_BACKEND="subscription"))
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertIn("imagegen: via switch proxy none (dry-run only), class images-runway;", r.stderr)
+                self.assertIn("imagegen: via switch proxy none (dry-run only), class image-best;", r.stderr)
                 self.assertEqual(payload(r.stdout)["prompt"], "x")
 
     @unittest.skipUnless(shutil.which("uv"), "needs uv")
@@ -239,7 +239,8 @@ class FakeProxy(http.server.BaseHTTPRequestHandler):
     """The switch proxy's Images API routes, as far as the SDK can tell: it records what arrived
     and answers the `n` images asked for. `drawn`, given the JSON body ({} for an edit's form),
     returns the X-Switch-Member and X-Switch-Funding values that name what drew them, or None to
-    answer without either."""
+    answer without them; with them, it names the request's class back in X-Switch-Class. The
+    runner relays the member, never the funding."""
 
     seen = []
     drawn = None
@@ -275,6 +276,7 @@ class FakeProxy(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         if drawn:
+            self.send_header("X-Switch-Class", self.headers.get("X-Switch-Class") or "")
             self.send_header("X-Switch-Member", drawn[0])
             self.send_header("X-Switch-Funding", drawn[1])
         self.send_header("Content-Length", str(len(out)))
@@ -341,7 +343,9 @@ class SubscriptionProxy(unittest.TestCase):
         r = self.generate("--out", out)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("imagegen: via switch proxy http://127.0.0.1:", r.stderr)
-        self.assertIn(f"imagegen: {out} drawn by runway/gpt_image_2 (paid:runway/balance)\n", r.stderr)
+        self.assertIn(f"imagegen: {out} drawn by runway/gpt_image_2 in class image\n", r.stderr)
+        # The proxy names how the image was paid for; that is never relayed.
+        self.assertNotIn("runway/balance", r.stderr)
         self.assertEqual(len(FakeProxy.seen), 1)
         seen = FakeProxy.seen[0]
         self.assertEqual(seen["path"], "/v1/images/generations")
@@ -355,8 +359,8 @@ class SubscriptionProxy(unittest.TestCase):
         r = self.generate("--n", "2", "--out", os.path.join(self.dir, "x.png"))
         self.assertEqual(r.returncode, 0, r.stderr)
         first, second = (os.path.join(self.dir, f"x-{i}.png") for i in (1, 2))
-        self.assertIn(f"imagegen: {first} drawn by gpt/gpt-image-2 (included)\n", r.stderr)
-        self.assertIn(f"imagegen: {second} drawn by runway/gpt_image_2 (paid:runway/balance)\n", r.stderr)
+        self.assertIn(f"imagegen: {first} drawn by gpt/gpt-image-2 in class image\n", r.stderr)
+        self.assertIn(f"imagegen: {second} drawn by runway/gpt_image_2 in class image\n", r.stderr)
 
     def test_an_image_written_before_a_later_one_fails_is_still_named(self):
         """Both images were drawn (and paid for) before the second's output turned out to exist."""
@@ -367,7 +371,7 @@ class SubscriptionProxy(unittest.TestCase):
         r = self.generate("--n", "2", "--out", os.path.join(self.dir, "x.png"))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Output already exists", r.stderr)
-        self.assertIn(f"imagegen: {first} drawn by gpt/gpt-image-2 (included)\n", r.stderr)
+        self.assertIn(f"imagegen: {first} drawn by gpt/gpt-image-2 in class image\n", r.stderr)
         self.assertNotIn(f"imagegen: {second} drawn by", r.stderr)
 
     def test_an_edit_names_what_drew_it(self):
@@ -378,7 +382,7 @@ class SubscriptionProxy(unittest.TestCase):
         r = run([WRAPPER, "edit", "--image", src, "--prompt", "make it blue", "--out", out, "--no-augment"], env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(FakeProxy.seen[0]["path"], "/v1/images/edits")
-        self.assertIn(f"imagegen: {out} drawn by runway/gpt_image_2 (paid:runway/balance)\n", r.stderr)
+        self.assertIn(f"imagegen: {out} drawn by runway/gpt_image_2 in class image\n", r.stderr)
 
     def test_each_batch_job_names_what_drew_its_own_image(self):
         """Two jobs in flight at once: each image is named with its own job's answer."""
@@ -396,13 +400,13 @@ class SubscriptionProxy(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(len(FakeProxy.seen), 2)
         first, second = (os.path.join(self.dir, name) for name in ("first.png", "second.png"))
-        self.assertIn(f"imagegen: {first} drawn by gpt/gpt-image-2 (included)\n", r.stderr)
-        self.assertIn(f"imagegen: {second} drawn by runway/gpt_image_2 (paid:runway/balance)\n", r.stderr)
+        self.assertIn(f"imagegen: {first} drawn by gpt/gpt-image-2 in class image\n", r.stderr)
+        self.assertIn(f"imagegen: {second} drawn by runway/gpt_image_2 in class image\n", r.stderr)
 
     def test_a_transparent_picture_reaches_the_proxy_with_its_class(self):
         r = self.generate(
             "--class",
-            "images-chatgpt",
+            "image-draft",
             "--background",
             "transparent",
             "--output-format",
@@ -412,29 +416,45 @@ class SubscriptionProxy(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         seen = FakeProxy.seen[0]
-        self.assertEqual(seen["class"], "images-chatgpt")
+        self.assertEqual(seen["class"], "image-draft")
         self.assertEqual((seen["body"]["background"], seen["body"]["model"]), ("transparent", "gpt-image-1.5"))
 
-    def test_no_class_sends_no_class_header(self):
+    def test_no_class_sends_the_default_class_image(self):
         r = self.generate("--out", os.path.join(self.dir, "x.png"))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIsNone(FakeProxy.seen[0]["class"])
+        self.assertIn(", class image;", r.stderr)
+        self.assertEqual(FakeProxy.seen[0]["class"], "image")
+
+    def test_a_transparent_picture_without_a_class_still_names_one(self):
+        """The wrapper sends gpt-image-1.5 as the model for transparency; the proxy reads a model
+        only as a class of the same name, so the header must always be there to pick the class."""
+        r = self.generate("--background", "transparent", "--output-format", "png", "--out", os.path.join(self.dir, "x.png"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        seen = FakeProxy.seen[0]
+        self.assertEqual((seen["class"], seen["body"]["model"]), ("image", "gpt-image-1.5"))
+
+    def test_the_drawn_by_line_names_the_class_the_proxy_drew_from(self):
+        FakeProxy.drawn = lambda body: ("local/qwen-image", "included")
+        out = os.path.join(self.dir, "x.png")
+        r = self.generate("--class", "image-draft", "--out", out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"imagegen: {out} drawn by local/qwen-image in class image-draft\n", r.stderr)
 
     def test_the_class_flag_reaches_the_proxy_as_its_header(self):
-        r = self.generate("--class", "images-runway", "--out", os.path.join(self.dir, "x.png"))
+        r = self.generate("--class", "image-best", "--out", os.path.join(self.dir, "x.png"))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(", class images-runway;", r.stderr)
-        self.assertEqual(FakeProxy.seen[0]["class"], "images-runway")
+        self.assertIn(", class image-best;", r.stderr)
+        self.assertEqual(FakeProxy.seen[0]["class"], "image-best")
         self.assertNotIn("class", FakeProxy.seen[0]["body"])
 
     def test_the_class_from_the_environment_reaches_the_proxy_and_the_flag_wins(self):
-        self.env["IMAGEGEN_CLASS"] = "images-chatgpt"
+        self.env["IMAGEGEN_CLASS"] = "image-draft"
         r = self.generate("--out", os.path.join(self.dir, "x.png"))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(FakeProxy.seen[0]["class"], "images-chatgpt")
-        r = self.generate("--class=images-runway", "--out", os.path.join(self.dir, "y.png"))
+        self.assertEqual(FakeProxy.seen[0]["class"], "image-draft")
+        r = self.generate("--class=image-best", "--out", os.path.join(self.dir, "y.png"))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(FakeProxy.seen[1]["class"], "images-runway")
+        self.assertEqual(FakeProxy.seen[1]["class"], "image-best")
 
     def test_an_edit_and_a_batch_carry_the_class(self):
         src = os.path.join(self.dir, "in.png")
@@ -452,7 +472,7 @@ class SubscriptionProxy(unittest.TestCase):
                 os.path.join(self.dir, "e.png"),
                 "--no-augment",
                 "--class",
-                "images-runway",
+                "image-best",
             ],
             env=self.env,
         )
@@ -461,20 +481,20 @@ class SubscriptionProxy(unittest.TestCase):
         with open(jobs, "w") as f:
             f.write(json.dumps({"prompt": "first", "out": "first.png"}) + "\n")
         r = run(
-            [WRAPPER, "generate-batch", "--input", jobs, "--out-dir", self.dir, "--no-augment", "--class", "images-runway"],
+            [WRAPPER, "generate-batch", "--input", jobs, "--out-dir", self.dir, "--no-augment", "--class", "image-best"],
             env=self.env,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(
             [(s["path"], s["class"]) for s in FakeProxy.seen],
-            [("/v1/images/edits", "images-runway"), ("/v1/images/generations", "images-runway")],
+            [("/v1/images/edits", "image-best"), ("/v1/images/generations", "image-best")],
         )
 
     MODELS = {
         "object": "list",
         "data": [
             {
-                "id": "images",
+                "id": "image",
                 "object": "model",
                 "default": True,
                 "summary": "runway/gpt_image_2 can draw now, paid from runway/balance",
@@ -497,8 +517,8 @@ class SubscriptionProxy(unittest.TestCase):
             },
             # A row missing its default, summary and accepts, and a member missing its check and
             # accepts: printed without them.
-            {"id": "images-runway", "members": [{"id": "runway/gpt_image_2", "summary": "paid from runway/balance"}]},
-            {"id": "images-chatgpt", "default": False, "summary": "nobody can draw now"},
+            {"id": "image-best", "members": [{"id": "runway/gpt_image_2", "summary": "paid from runway/balance"}]},
+            {"id": "image-draft", "default": False, "summary": "nobody can draw now"},
         ],
     }
 
@@ -508,28 +528,28 @@ class SubscriptionProxy(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(
             r.stdout,
-            "images (default): runway/gpt_image_2 can draw now, paid from runway/balance\n"
+            "image (default): runway/gpt_image_2 can draw now, paid from runway/balance\n"
             "  accepts: sizes both members draw; no mask\n"
             "  - gpt/gpt-image-2 [no]: blocked: the ChatGPT plan does not include images\n"
             "    accepts: any size to 3:1, mask, png/jpeg/webp\n"
             "  - runway/gpt_image_2 [paid]: paid from runway/balance ($4.20)\n"
             "    accepts: its own sizes, png only, no mask\n"
             "\n"
-            "images-runway\n"
+            "image-best\n"
             "  - runway/gpt_image_2: paid from runway/balance\n"
             "\n"
-            "images-chatgpt: nobody can draw now\n",
+            "image-draft: nobody can draw now\n",
         )
         self.assertEqual(FakeProxy.seen, [{"path": "/v1/models", "auth": f"Bearer {self.login}", "class": None}])
 
     def test_models_for_one_class(self):
         FakeProxy.models = (200, self.MODELS)
-        r = run([WRAPPER, "models", "--class", "images-chatgpt"], env=self.env)
+        r = run([WRAPPER, "models", "--class", "image-draft"], env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout, "images-chatgpt: nobody can draw now\n")
-        r = run([WRAPPER, "models", "--class", "images-nope"], env=self.env)
+        self.assertEqual(r.stdout, "image-draft: nobody can draw now\n")
+        r = run([WRAPPER, "models", "--class", "image-nope"], env=self.env)
         self.assertEqual(r.returncode, 1)
-        self.assertIn("the proxy lists no class images-nope", r.stderr)
+        self.assertIn("the proxy lists no class image-nope", r.stderr)
 
     def test_models_reports_a_refusal_in_the_proxys_words(self):
         for status, said in ((401, "answered 401: bad login"), (404, "this proxy has no image model list")):
@@ -549,7 +569,7 @@ class SubscriptionProxy(unittest.TestCase):
 
 
 class FakeUnavailableProxy(http.server.BaseHTTPRequestHandler):
-    """The switch proxy's image door when the class `images` has no member that can serve
+    """The switch proxy's image door when the class `image` has no member that can serve
     (quota-model C3/C4): the class-unavailable reply on the OpenAI wire, exactly as the proxy
     renders it (renderUnavailable). `answer` is "later" (retryable: 429 rate_limit_exceeded with
     Retry-After to the codex reset), "unknown" (retryable with no time known, a brain down past
@@ -558,7 +578,7 @@ class FakeUnavailableProxy(http.server.BaseHTTPRequestHandler):
 
     seen = []
     answer = "later"
-    MESSAGE = "class images is unavailable: gpt is spent until 2026-11-02T00:00:00Z"
+    MESSAGE = "class image is unavailable: gpt is spent until 2026-11-02T00:00:00Z"
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -570,7 +590,7 @@ class FakeUnavailableProxy(http.server.BaseHTTPRequestHandler):
         self.send_response(429)
         self.send_header("Content-Type", "application/json")
         self.send_header("X-Switch-Quota", "exhausted")
-        self.send_header("X-Switch-Class", "images")
+        self.send_header("X-Switch-Class", "image")
         if FakeUnavailableProxy.answer == "later":
             self.send_header("Retry-After", "187200")
             self.send_header("X-Switch-Available-At", "2026-11-02T00:00:00Z")

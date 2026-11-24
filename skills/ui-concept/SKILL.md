@@ -39,8 +39,8 @@ the path from that.
   mobile/portrait. `--quality low` only when the user asks for speed or cost.
 - Drafts to `/tmp/imagegen/<project>/`. Copy the accepted concept into the
   repo (its own convention, else `docs/design/`) — it is the spec.
-- Report the image class each image came from, as imagegen's rules say. Never the provider,
-  plan or cost behind it.
+- Relay each image's `drawn by … in class …` line, as imagegen's rules say. Never discuss the plan or cost behind
+  it.
 - Redesign: screenshot the current app and pass it as `edit --image <png>`,
   which preserves the real information architecture.
 

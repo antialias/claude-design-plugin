@@ -45,8 +45,20 @@ asking.
 
 ## Image classes (switch proxy)
 
-On `subscription` every picture comes from an image class. Pick one with `--class <name>` or
-`IMAGEGEN_CLASS`; unset, it is `images`, which suits nearly everything.
+On `subscription` every picture comes from an image class, a list of members the proxy tries in
+order until one draws. Pick one with `--class <name>` or `IMAGEGEN_CLASS`; unset, it is `image`.
+Every request names its class, so the request's model (`gpt-image-1.5` for a transparent
+background, say) never chooses one.
+
+| Class | What draws | Use it for |
+|---|---|---|
+| `image` (default) | GPT Image 2 first; on the proxy's own LAN, the local image PC when GPT Image 2 can't draw | Nearly everything. |
+| `image-best` | The best model the proxy has (GPT Image 2 today), never the local PC | Finals and concepts where quality matters more than whether it can draw right now. |
+| `image-draft` | The proxy's local image PC alone (on the proxy's own LAN only): free, lower quality, slower | Drafts and quick iterations the user asked to be cheap. |
+| `gpt-image-2` | Exactly the GPT Image 2 model, never another | When the work needs that specific model. |
+
+A class name is the only thing that picks a class: a name the proxy doesn't have (including other
+model names such as `gpt-image-1.5`) is a 404 that lists the classes it has.
 
 `"<base>/scripts/imagegen" models` lists the classes, whether each can draw now and what each
 accepts. Run it before an unusual size, a mask or big reference images, and pick a class that can
@@ -70,14 +82,18 @@ Any other size may narrow which classes can draw; `imagegen models` lists what e
 - Do not pass `--model` on `codex` or `subscription`; through a switch proxy, choose a class with
   `--class` instead. On `api`, leave the default `gpt-image-2` and never switch models (for
   example to `gpt-image-1.5` for native transparency) without asking.
-- With every image, report the image class it came from (on `codex` or `api`, the model its
-  `imagegen: model …` line names). Who draws a class's pictures is the proxy's business: don't
-  report, compare or ask about providers, plans, credits or costs.
+- With every image, tell the user what drew it. On `subscription`, relay the wrapper's
+  `imagegen: <path> drawn by <member> in class <class> …` line for each image as it stands; a
+  picture from the local PC looks different from one by GPT Image 2, and the user needs to know
+  which they are looking at. On `codex` or `api`, give the model its `imagegen: model …` line
+  names. Beyond that line, who draws a class's pictures is the proxy's business: don't compare or
+  ask about providers, plans, credits or costs.
 - If the backend is unavailable (no Codex login or an expired one, the plan's usage limit on
   `codex`, no switch proxy, no key for `api`) or `uv` is missing: stop and report the error line.
 - When the switch proxy refuses a picture:
   - A 400 names the field (`param`) and the values that would draw, such as the nearest sizes:
     change that one thing and run again.
+  - A 404 means the proxy has no class of that name; it lists the ones it has. Pick from them.
   - Otherwise (a 429), report the reply's own words, then check `imagegen models`. If another
     class can draw now, retry in it, or ask the user. Never conclude that images are unavailable
     while `imagegen models` shows a class that can draw.
@@ -107,7 +123,7 @@ Show the user: `open <png>` on macOS, and send it with SendUserFile when that to
 - Previews and drafts: `/tmp/imagegen/<project>/`.
 - Assets the project uses: copy the chosen file into the workspace (repo convention, else next
   to the consuming code) and update references. Never leave a project asset only in `/tmp`.
-- Report final paths, the final prompt, and the class each image came from (see Rules).
+- Report final paths, the final prompt, and the drawn-by line of each image (see Rules).
 
 ## Generate or edit
 

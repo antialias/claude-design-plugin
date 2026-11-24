@@ -173,12 +173,15 @@ A failure on one backend never moves the call to another. On `codex` the image i
 ChatGPT image tool's own model, gpt-image-2-codex, and the command reports that model. On
 `subscription` the proxy picks the provider and model for each image, falling back on its own
 when the plan is spent or down, and the command reports, per image, the provider and model that
-drew it and whether the plan's allowance or paid credits covered it.
+drew it and the class it came from.
 
 On `subscription` each picture comes from an image class, a list of providers the proxy tries in
-order: `images` (the default: the ChatGPT plan, then Runway, paid from Runway credits),
-`images-runway` or `images-chatgpt`. `--class <name>` or `IMAGEGEN_CLASS` picks one, and
-`imagegen models` lists the classes, which providers can draw now and what each accepts. Neither
+order: `image` (the default: GPT Image 2, then on the proxy's own LAN a local image model),
+`image-best` (the best model the proxy has, never the local one), `image-draft` (the local model
+alone: free, slower, lower quality) or `gpt-image-2` (exactly that model). `--class <name>` or
+`IMAGEGEN_CLASS` picks one; every request names its class, so the request's model never picks
+one. `imagegen models` lists the classes, which providers can draw now and what each accepts, and
+each image is reported with the member that drew it and its class. Neither
 backend takes `--model`; the command refuses it. Only `api` does. When the
 proxy refuses a picture, its reply names every provider in the class and why; a request one change
 away from drawing gets a 400 naming that change.

@@ -14,7 +14,7 @@
 #                           CLAUDE_SWITCH_PARENT_HTTPS_PROXY (set for every command an
 #                           apiary or cloud session runs) or IMAGEGEN_PROXY_URL, credential from
 #                           that machine's proxyAuthHelper. served_by.py runs the script and
-#                           reports the provider, model and funding the proxy names per image.
+#                           reports the member and class the proxy names per image.
 #   api                     OpenAI's Image API on OPENAI_API_KEY (billed API credits).
 # Unset, it is `subscription` where a switch proxy is configured and `codex` everywhere else. That
 # choice is made from the environment before any call; a failure never moves to another backend.
@@ -24,8 +24,10 @@
 # names both for each image once it is drawn. Neither takes a caller's --model; only api does.
 #
 # Image classes (subscription only): the proxy draws each picture from a class, a list of providers
-# it walks in order. `--class <name>` (anywhere in the arguments) or IMAGEGEN_CLASS picks one, sent
-# as X-Switch-Class; unset, the proxy uses its default class, `images`. The flag is taken out before
+# it walks in order: image (the default), image-best, image-draft, gpt-image-2. `--class <name>`
+# (anywhere in the arguments) or IMAGEGEN_CLASS picks one; unset, it is `image`. Every request
+# carries it as X-Switch-Class, so the request's model field never picks the class (the proxy reads
+# a model only as a class of the same name, and refuses any other). The flag is taken out before
 # image_gen.py, which rejects flags it does not know. `imagegen models` prints the proxy's classes,
 # their members, who can draw now and what each accepts (models.py, from the proxy's /v1/models).
 set -euo pipefail
@@ -50,7 +52,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --class)
       if [ $# -lt 2 ]; then
-        echo "imagegen: --class needs a class name, such as images, images-runway or images-chatgpt" >&2
+        echo "imagegen: --class needs a class name, such as image, image-best, image-draft or gpt-image-2" >&2
         exit 1
       fi
       class="$2"
@@ -70,7 +72,7 @@ while [ $# -gt 0 ]; do
 done
 set -- ${args[@]+"${args[@]}"}
 if [ "$class_from" = "--class" ] && [ -z "$class" ]; then
-  echo "imagegen: --class needs a class name, such as images, images-runway or images-chatgpt" >&2
+  echo "imagegen: --class needs a class name, such as image, image-best, image-draft or gpt-image-2" >&2
   exit 1
 fi
 case "$class" in
@@ -174,12 +176,12 @@ fi
 case "$backend" in
   codex | subscription)
     if [ -n "$model_given" ]; then
-      echo "imagegen: --model is not taken on the $backend backend, which chooses the model itself; on the switch proxy, name an image class with --class (images, images-runway, images-chatgpt)" >&2
+      echo "imagegen: --model is not taken on the $backend backend, which chooses the model itself; on the switch proxy, name an image class with --class (image, image-best, image-draft, gpt-image-2)" >&2
       exit 1
     fi
     # image_gen.py lets --background transparent through only with --model gpt-image-1.5. Neither
-    # backend forwards it as a model: codex draws with its own, and the proxy reads a gpt-image
-    # model as its default class, with the X-Switch-Class header winning over it anyway.
+    # backend acts on it as a model: codex draws with its own, and on the proxy every request
+    # carries X-Switch-Class (below), which wins over the model field.
     if [ -n "$transparent" ]; then
       set -- "$@" --model gpt-image-1.5
     fi
@@ -225,11 +227,9 @@ case "$backend" in
       echo "imagegen: $no_proxy_here" >&2
       exit 1
     fi
-    if [ -n "$class" ]; then
-      echo "imagegen: via switch proxy ${proxy:-none (dry-run only)}, class $class; it picks the provider and model for each image from that class" >&2
-    else
-      echo "imagegen: via switch proxy ${proxy:-none (dry-run only)}; it picks the provider and model for each image" >&2
-    fi
+    # Always a class, so the model field (gpt-image-1.5 for a transparent background) never picks one.
+    class="${class:-image}"
+    echo "imagegen: via switch proxy ${proxy:-none (dry-run only)}, class $class; it picks the provider and model for each image from that class" >&2
     if [ -n "$proxy" ]; then
       export OPENAI_BASE_URL="${proxy%/}/v1"
     fi
