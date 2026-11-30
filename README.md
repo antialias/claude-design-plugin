@@ -19,7 +19,7 @@ has on your machine. You need no OpenAI API key and no extra service.
 |---|---|
 | `design:ui-concept` | Designing or redesigning a screen, page, app or game UI. It generates image concepts first, gets your approval, then implements the accepted concept and compares the build against it in a real browser. |
 | `design:print-design` | Worksheets, forms, handouts, posters and printed PDFs, where page size, type and room for handwriting matter. |
-| `design:imagegen` | Any raster image: mockups, illustrations, product shots, textures, sprites, transparent cutouts, and edits of existing images. The other two skills use it. |
+| `design:imagegen` | Any raster image: mockups, illustrations, product shots, textures, sprites, transparent cutouts, edits of existing images, and spot corrections that redraw only a marked region. The other two skills use it. |
 
 <table>
   <tr>
@@ -178,13 +178,18 @@ drew it and the class it came from.
 On `subscription` each picture comes from an image class, a list of providers the proxy tries in
 order: `image` (the default: GPT Image 2, then on the proxy's own LAN a local image model),
 `image-best` (the best model the proxy has, never the local one), `image-draft` (the local model
-alone: free, slower, lower quality) or `gpt-image-2` (exactly that model). `--class <name>` or
+alone: free, slower, lower quality), `gpt-image-2` (exactly that model) or `spot-fix` (models that
+redraw only a marked region, for `imagegen fix`). `--class <name>` or
 `IMAGEGEN_CLASS` picks one; every request names its class, so the request's model never picks
 one. `imagegen models` lists the classes, which providers can draw now and what each accepts, and
 each image is reported with the member that drew it and its class. Neither
 backend takes `--model`; the command refuses it. Only `api` does. When the
 proxy refuses a picture, its reply names every provider in the class and why; a request one change
 away from drawing gets a 400 naming that change.
+
+`imagegen fix` corrects one small part of a finished picture: you mark the region with boxes or a
+mask, it makes one masked edit and pastes back only that region, so every other pixel stays the
+original's, and it writes a before-and-after close-up for checking.
 
 ## Caveats
 

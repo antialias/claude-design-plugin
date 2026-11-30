@@ -3,6 +3,8 @@
 # (nothing to install per machine), points it at the backend that pays for the image, and says
 # which model drew it and through which backend, since the vendored script does not.
 # `imagegen remove-chroma-key ...` runs the alpha-extraction helper instead.
+# `imagegen fix ...` redraws only a marked region of a picture and keeps every other pixel
+# (spot_fix.py, through this wrapper's own `edit`).
 #
 # Backends (IMAGEGEN_BACKEND), never swapped for one another on failure:
 #   codex                   the ChatGPT plan, through this machine's own Codex login: a loopback
@@ -121,6 +123,18 @@ esac
 if [ -n "$class" ] && [ "$backend" != subscription ]; then
   echo "imagegen: $class_from $class: image classes exist only under the switch proxy (IMAGEGEN_BACKEND=subscription); this backend is $backend_says, which has one provider" >&2
   exit 1
+fi
+
+# `imagegen fix`: one masked edit through this same wrapper, then only the marked region pasted
+# back (spot_fix.py). On the switch proxy it draws from the class named, else `spot-fix`.
+if [ "${1:-}" = "fix" ]; then
+  shift
+  fix_class=""
+  if [ "$backend" = subscription ]; then
+    fix_class="${class:-spot-fix}"
+  fi
+  IMAGEGEN_FIX_CLASS="$fix_class" exec uv run --quiet --no-project --with pillow --with numpy \
+    python3 "$here/spot_fix.py" "${BASH_SOURCE[0]}" "$@"
 fi
 
 # The proxy's login, from the machine's proxyAuthHelper, as the base64(name:secret) the SDK sends

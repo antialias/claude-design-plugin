@@ -11,11 +11,13 @@ import os
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import tempfile
 import threading
 import time
 import unittest
+import zlib
 
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "imagegen", "scripts")
 WRAPPER = os.path.join(SCRIPTS, "imagegen")
@@ -244,6 +246,8 @@ class FakeProxy(http.server.BaseHTTPRequestHandler):
 
     seen = []
     drawn = None
+    # The image every answer carries.
+    answer = PNG_1X1
     # What GET /v1/models answers: (status, JSON body).
     models = (200, {"object": "list", "data": []})
 
@@ -268,9 +272,11 @@ class FakeProxy(http.server.BaseHTTPRequestHandler):
                 "auth": self.headers.get("Authorization"),
                 "class": self.headers.get("X-Switch-Class"),
                 "body": body,
+                "mask": b'name="mask"' in raw,
+                "form": raw if not body else b"",
             }
         )
-        image = {"b64_json": base64.b64encode(PNG_1X1).decode()}
+        image = {"b64_json": base64.b64encode(FakeProxy.answer).decode()}
         out = json.dumps({"created": 1, "data": [image] * body.get("n", 1)}).encode()
         drawn = FakeProxy.drawn(body) if FakeProxy.drawn else None
         self.send_response(200)
@@ -325,6 +331,7 @@ class SubscriptionProxy(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         FakeProxy.seen, FakeProxy.drawn, FakeProxy.models = [], None, (200, {"object": "list", "data": []})
+        FakeProxy.answer = PNG_1X1
         self.login = base64.b64encode(b"user:secret").decode()
         self.dir = tempfile.mkdtemp()
         self.env = dict(
@@ -947,6 +954,141 @@ class CodexBackend(unittest.TestCase):
         r = self.generate(codex_home())
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("answered with text instead of calling the image tool: I cannot draw that.", r.stderr)
+
+
+def png(w, h, colour):
+    """A w x h PNG of one colour: RGB, or RGBA when `colour` has four values."""
+    rows = b"".join(b"\x00" + bytes(colour) * w for _ in range(h))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", w, h, 8, 6 if len(colour) == 4 else 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def pixels(path, *points):
+    """The picture's size and its RGB at each point, read with Pillow through uv."""
+    code = (
+        "import json, sys\nfrom PIL import Image\nim = Image.open(sys.argv[1]).convert('RGB')\n"
+        "print(json.dumps([im.size, [im.getpixel(tuple(p)) for p in json.loads(sys.argv[2])]]))"
+    )
+    r = run(["uv", "run", "--quiet", "--no-project", "--with", "pillow", "python3", "-c", code, path, json.dumps(points)])
+    size, values = json.loads(r.stdout)
+    return tuple(size), [tuple(v) for v in values]
+
+
+BLUE, RED = (0, 0, 255), (255, 0, 0)
+
+
+@unittest.skipUnless(shutil.which("uv"), "needs uv")
+class SpotFix(unittest.TestCase):
+    """`imagegen fix` through a fake proxy: one masked edit, and only the marked region pasted back."""
+
+    def setUp(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeProxy)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        FakeProxy.seen, FakeProxy.drawn = [], lambda body: ("runway/ideogram_4_5", "paid:runway/balance")
+        FakeProxy.answer = png(64, 48, RED)
+        self.dir = tempfile.mkdtemp()
+        self.src, self.out = os.path.join(self.dir, "in.png"), os.path.join(self.dir, "out.png")
+        with open(self.src, "wb") as f:
+            f.write(png(64, 48, BLUE))
+        self.env = dict(
+            without_proxy(),
+            CLAUDE_SWITCH_PARENT_HTTPS_PROXY=f"http://127.0.0.1:{server.server_address[1]}",
+            IMAGEGEN_PROXY_AUTH_HELPER=helper_script("Basic " + base64.b64encode(b"user:secret").decode()),
+        )
+
+    def fix(self, *args):
+        return run([WRAPPER, "fix", "--image", self.src, "--prompt", "make it red", "--out", self.out, *args], env=self.env)
+
+    def test_redraws_the_marked_box_and_keeps_every_other_pixel(self):
+        r = self.fix("--box", "20,10,40,30", "--feather", "2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(FakeProxy.seen), 1)
+        seen = FakeProxy.seen[0]
+        self.assertEqual((seen["path"], seen["class"], seen["mask"]), ("/v1/images/edits", "spot-fix", True))
+        self.assertIn(b"make it red", seen["form"])
+        # Inside the box: the edit. Five pixels out (past twice the feather) and beyond: the original.
+        size, got = pixels(self.out, (30, 20), (20, 10), (39, 29), (15, 20), (45, 20), (30, 5), (30, 35), (0, 0), (63, 47))
+        self.assertEqual(size, (64, 48))
+        self.assertEqual(got, [RED, RED, RED, BLUE, BLUE, BLUE, BLUE, BLUE, BLUE])
+        self.assertIn("all within 4 px of the marked region; every other pixel is the original's", r.stderr)
+        self.assertIn("drawn by runway/ideogram_4_5 in class spot-fix", r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "out-closeup.png")))
+
+    def test_an_answer_of_another_size_is_scaled_to_the_picture(self):
+        FakeProxy.answer = png(32, 24, RED)
+        r = self.fix("--box", "20,10,40,30")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("the edit came back 32x24; scaled to the picture's size", r.stderr)
+        size, got = pixels(self.out, (30, 20), (2, 2))
+        self.assertEqual((size, got), ((64, 48), [RED, BLUE]))
+
+    def test_a_mask_file_marks_the_region_by_its_transparent_pixels(self):
+        mask = os.path.join(self.dir, "mask.png")
+        with open(mask, "wb") as f:
+            f.write(png(64, 48, (0, 0, 0, 0)))
+        r = self.fix("--mask", mask, "--feather", "0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(pixels(self.out, (0, 0), (63, 47))[1], [RED, RED])
+
+    def test_a_named_class_wins(self):
+        r = self.fix("--box", "20,10,40,30", "--class", "image-best")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(FakeProxy.seen[0]["class"], "image-best")
+
+    def test_refuses_a_mark_that_marks_nothing_and_calls_nothing(self):
+        opaque = os.path.join(self.dir, "opaque.png")
+        with open(opaque, "wb") as f:
+            f.write(png(64, 48, (0, 0, 0, 255)))
+        for args, words in (
+            ([], "mark the region with --box (one or more) or with --mask"),
+            (["--box", "70,10,90,30"], "marks nothing inside the 64x48 picture"),
+            (["--box", "a,b,c,d"], "is not LEFT,TOP,RIGHT,BOTTOM"),
+            (["--mask", opaque], "has no transparent pixels"),
+            (["--mask", self.src], "needs an alpha channel"),
+        ):
+            with self.subTest(args=args):
+                r = self.fix(*args)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(words, r.stderr)
+        r = run([WRAPPER, "fix", "--image", self.src, "--box", "1,1,5,5", "--prompt", "x", "--out", "x.jpg"], env=self.env)
+        self.assertIn("--out must be a .png", r.stderr)
+        self.assertEqual(FakeProxy.seen, [])
+
+    def test_off_the_proxy_it_sends_no_class(self):
+        r = run(
+            [WRAPPER, "fix", "--image", self.src, "--box", "1,1,5,5", "--prompt", "x", "--out", self.out, "--dry-run"],
+            env=dict(without_proxy(), IMAGEGEN_BACKEND="api"),
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('"mask":', r.stdout)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_the_class_decides_the_size_not_the_script(self):
+        """A size under gpt-image-2's minimum reaches the proxy, whose class draws or refuses it."""
+        r = run(
+            [
+                WRAPPER,
+                "generate",
+                "--prompt",
+                "x",
+                "--size",
+                "512x288",
+                "--no-augment",
+                "--class",
+                "image-draft",
+                "--out",
+                self.out,
+            ],
+            env=self.env,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(FakeProxy.seen[0]["body"]["size"], "512x288")
 
 
 if __name__ == "__main__":

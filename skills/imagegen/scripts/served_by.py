@@ -98,6 +98,10 @@ def main() -> int:
     image_gen._create_client = lambda: types.SimpleNamespace(images=Images(with_class(create()).images))
     image_gen._create_async_client = lambda: types.SimpleNamespace(images=AsyncImages(with_class(create_async()).images))
     image_gen._decode_write_and_downscale = write_and_say
+    # The script checks every size against gpt-image-2's rules, but on the proxy the class decides
+    # what sizes it draws (a local model takes far smaller ones) and refuses one it can't, saying
+    # what it accepts. So the class's answer stands, not the script's guess.
+    image_gen._validate_size = lambda size, model: None
     sys.argv = [IMAGE_GEN, *sys.argv[1:]]
     return image_gen.main()
 

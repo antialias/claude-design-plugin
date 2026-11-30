@@ -1,6 +1,6 @@
 ---
 name: imagegen
-description: Generate or edit raster images through the switch proxy's image endpoint, by image class — UI mockups and design concepts, website and game assets, illustrations, product shots, textures, sprites, transparent cutouts, and edits of existing images or screenshots. Use when the deliverable is a bitmap; not for icons, logos or diagrams that belong in SVG/HTML/CSS, and not for extending an existing vector asset set.
+description: Generate or edit raster images through the switch proxy's image endpoint, by image class — UI mockups and design concepts, website and game assets, illustrations, product shots, textures, sprites, transparent cutouts, edits of existing images or screenshots, and spot corrections that redraw only a marked region of a picture. Use when the deliverable is a bitmap; not for icons, logos or diagrams that belong in SVG/HTML/CSS, and not for extending an existing vector asset set.
 ---
 
 # Image generation
@@ -56,6 +56,7 @@ background, say) never chooses one.
 | `image-best` | The best model the proxy has (GPT Image 2 today), never the local PC | Finals and concepts where quality matters more than whether it can draw right now. |
 | `image-draft` | The proxy's local image PC alone (on the proxy's own LAN only): free, lower quality, slower | Drafts and quick iterations the user asked to be cheap. |
 | `gpt-image-2` | Exactly the GPT Image 2 model, never another | When the work needs that specific model. |
+| `spot-fix` | Models that redraw only a marked region: Ideogram 4.5 with a precise edit window first, then GPT Image 2 with a mask | `imagegen fix` (below) uses it unless you name another class. |
 
 A class name is the only thing that picks a class: a name the proxy doesn't have (including other
 model names such as `gpt-image-1.5`) is a 404 that lists the classes it has.
@@ -76,6 +77,7 @@ Sizes every class draws:
 <!-- sizes:end -->
 
 Any other size may narrow which classes can draw; `imagegen models` lists what each accepts.
+`spot-fix` takes no size: it redraws at the picture's own size.
 
 ## Rules
 
@@ -131,6 +133,8 @@ Show the user: `open <png>` on macOS, and send it with SendUserFile when that to
   passed to `edit --image` and described by index in the prompt ("Image 1: reference for layout").
 - Change an existing image while preserving parts of it → **edit** (`--image` target, optional
   `--mask`). List invariants: "change only X; keep Y unchanged".
+- A finished picture that is wrong in one small place → **fix** (next section), never an edit of
+  the whole picture.
 - Transparent output: `gpt-image-2` on the `api` backend does not support `background=transparent`.
   Generate on a flat chroma-key background, then
   `"<base>/scripts/imagegen" remove-chroma-key --input in.png --out out.png --auto-key border`.
@@ -138,6 +142,36 @@ Show the user: `open <png>` on macOS, and send it with SendUserFile when that to
   `--background transparent --output-format png`. Sizes are then 1024x1024, 1536x1024, 1024x1536
   or auto. In a batch, put it on the command line, not in a job. On `api`, ask before switching to
   `gpt-image-1.5`.
+
+## Small corrections (`fix`)
+
+When a picture is right except for a small part (a misspelt word, a stray letter, the wrong colour
+on one label, a mark that shouldn't be there), fix that part alone. Never send the whole picture
+back with "keep everything, change only X": a whole-picture edit redraws every pixel, so something
+else drifts, and no model's mask keeps the rest exact on its own.
+
+```sh
+"<base>/scripts/imagegen" fix --image /tmp/imagegen/<project>/chart.png --box 245,625,440,670 \
+  --prompt 'The small orange label reads "THOMAS", in the same orange capitals, starting where it starts now' \
+  --out /tmp/imagegen/<project>/chart-v2.png
+```
+
+- Mark the region with one or more `--box LEFT,TOP,RIGHT,BOTTOM` in the picture's own pixels
+  (right and bottom exclusive), or with `--mask`, a PNG the picture's size whose transparent
+  pixels mark it. Read coordinates off the full-size picture: when the Read tool shows it scaled,
+  multiply by the factor it states. Leave a few pixels of room around what changes, and keep the
+  box's edge on plain background where you can rather than across a line or a letter.
+- The prompt says what the marked region should become. The model sees the whole picture.
+- It makes one masked edit (on the switch proxy, from the `spot-fix` class unless `--class` names
+  another), then pastes back only the marked region with a soft edge (`--feather`, 4 px by
+  default). Every pixel further than twice the feather from the region stays the original's: the
+  command checks that before it writes, and says how many pixels changed.
+- It writes `<out>-closeup.png`, the region before and after, side by side and enlarged. Read it,
+  and check any words letter by letter. If the fix is wrong, run `fix` again on the original with
+  a better prompt or box.
+- Several separate fixes: several `--box` in one call when one prompt covers them all, else one
+  `fix` per region, each on the previous output.
+- `--out` must be a PNG; the drawn-by line is reported as for any image.
 
 ## Prompt shape
 
