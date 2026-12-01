@@ -115,7 +115,9 @@ Any other size may narrow which classes can draw; `imagegen models` lists what e
 
 Read each output PNG with the Read tool before describing or using it — you can see images you
 Read. Check subject, composition, text accuracy (spelling, verbatim copy), and the
-constraints/avoid list. Iterate with one targeted change at a time, repeating invariants.
+constraints/avoid list. Iterate with one targeted change at a time, repeating invariants. When
+the picture is right except for one small part (a misspelt word, a wrong colour, a stray mark),
+correct that part with `fix` (Small corrections, below) rather than another edit or a new picture.
 
 Show the user: `open <png>` on macOS, and send it with SendUserFile when that tool is available
 (they may be following from another device). The terminal cannot render images inline.

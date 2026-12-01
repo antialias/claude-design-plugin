@@ -69,7 +69,10 @@ Read every generated PNG with the Read tool before showing it — you can see
 images you Read. Judge them yourself first. Reject and regenerate a concept
 that is header-only for a full-surface ask, cluttered, generic, repetitive,
 unreadable, over-decorated, carries invented sections or fake metrics, or is
-impractical to implement.
+impractical to implement. A concept that is right except for a small error
+(a misspelt label, a wrong colour, a stray mark) is not regenerated: correct
+that region with the imagegen skill's `fix`, and do the same for a user's
+note that asks for only such a change.
 
 Show the user with `open <png>` on macOS, plus SendUserFile when available —
 they may be following from another device. The terminal cannot render inline.
