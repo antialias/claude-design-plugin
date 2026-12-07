@@ -7,6 +7,10 @@ until one draws. It names what it did in response headers:
     X-Switch-Class    the class it drew from (one value for the response)
     X-Switch-Member   per image, the member that drew it, comma-separated in the order of the
                       response's `data`, e.g. runway/gpt_image_2
+    X-Switch-Why      per image, likewise comma-separated: why it went there. Its first clause is
+                      the session's binding (served=, bound=, pinned, since=, moved=, from=,
+                      then=, stale=); each `; `-separated clause after it is a member ranked above
+                      the one that drew, with why it was passed over now and what ends that
 
 The Images API has no field for either and the vendored script prints neither. How an image was
 paid for is the proxy's business, so this runner never reads it. This runner loads
@@ -15,8 +19,13 @@ image_gen.py unmodified, hands it clients that make the same calls through the S
 
     imagegen: <path> drawn by <member> in class <class>
 
-leaving out the class when the proxy did not name it. A response without
-X-Switch-Member prints no such line.
+leaving out the class when the proxy did not name it, and under it, when the proxy said why,
+
+    imagegen:   session bound=<member> since=<time> moved=<kind> ...   (when held elsewhere or moved)
+    imagegen:   passed over <member>: now=<reason> until=<time> ends=<what>
+
+one line per member ranked above the one that drew, as the proxy worded it. A response without
+X-Switch-Member prints none of these.
 
 IMAGEGEN_CLASS, which the wrapper always sets (from --class, the environment or its default), names
 the image class the proxy draws from; every call carries it as the request header X-Switch-Class,
@@ -35,7 +44,7 @@ import types
 
 IMAGE_GEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "image_gen.py")
 
-# What the last Images API answer drew each image with, as (member, class). A
+# What the last Images API answer drew each image with, as (member, class, why). A
 # context variable, because generate-batch runs its jobs as concurrent tasks and each job reads
 # back its own call's answer.
 served = contextvars.ContextVar("served", default=())
@@ -45,8 +54,28 @@ def noted(raw):
     members = raw.headers.get("x-switch-member")
     if members is not None:
         drawn_class = raw.headers.get("x-switch-class", "")
-        served.set(tuple((member, drawn_class) for member in members.split(",")))
+        whys = (raw.headers.get("x-switch-why") or "").split(",")
+        served.set(tuple((member, drawn_class, whys[i] if i < len(whys) else "") for i, member in enumerate(members.split(","))))
     return raw.parse()
+
+
+def why_lines(why: str) -> list[str]:
+    """One image's X-Switch-Why as lines to print, in the proxy's own words: the binding clause
+    when the session is held somewhere other than where it drew, or was moved, pinned or read
+    stale, then each member passed over."""
+    clauses = [c.strip() for c in why.split("; ") if c.strip()]
+    if not clauses:
+        return []
+    tokens = clauses[0].split()
+    fields = dict(t.split("=", 1) if "=" in t else (t, "") for t in tokens)
+    held_elsewhere = fields.get("bound", fields.get("served")) != fields.get("served")
+    lines = []
+    if held_elsewhere or any(k in fields for k in ("moved", "pinned", "stale")):
+        lines.append("session " + " ".join(t for t in tokens if not t.startswith("served=")))
+    for clause in clauses[1:]:
+        member, _, rest = clause.partition(" ")
+        lines.append(f"passed over {member}: {rest}" if rest else f"passed over {member}")
+    return lines
 
 
 class Images:
@@ -82,10 +111,12 @@ def main() -> int:
         for i, (image, path) in enumerate(zip(images, outputs)):
             write([image], [path], **kwargs)
             if i < len(drawn):
-                member, drawn_class = drawn[i]
+                member, drawn_class, why = drawn[i]
                 line = f"imagegen: {path} drawn by {member}"
                 line += f" in class {drawn_class}" if drawn_class else ""
                 print(line, file=sys.stderr)
+                for reason in why_lines(why):
+                    print(f"imagegen:   {reason}", file=sys.stderr)
 
     image_class = os.environ.get("IMAGEGEN_CLASS", "")
     if not image_class:

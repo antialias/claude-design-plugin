@@ -240,9 +240,10 @@ PNG_1X1 = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlE
 class FakeProxy(http.server.BaseHTTPRequestHandler):
     """The switch proxy's Images API routes, as far as the SDK can tell: it records what arrived
     and answers the `n` images asked for. `drawn`, given the JSON body ({} for an edit's form),
-    returns the X-Switch-Member and X-Switch-Funding values that name what drew them, or None to
-    answer without them; with them, it names the request's class back in X-Switch-Class. The
-    runner relays the member, never the funding."""
+    returns the X-Switch-Member and X-Switch-Funding values that name what drew them, and
+    optionally a third, X-Switch-Why, or None to answer without them; with them, it names the
+    request's class back in X-Switch-Class. The runner relays the member and the why, never the
+    funding."""
 
     seen = []
     drawn = None
@@ -285,6 +286,8 @@ class FakeProxy(http.server.BaseHTTPRequestHandler):
             self.send_header("X-Switch-Class", self.headers.get("X-Switch-Class") or "")
             self.send_header("X-Switch-Member", drawn[0])
             self.send_header("X-Switch-Funding", drawn[1])
+            if len(drawn) > 2:
+                self.send_header("X-Switch-Why", drawn[2])
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
@@ -343,6 +346,52 @@ class SubscriptionProxy(unittest.TestCase):
 
     def generate(self, *args):
         return run([WRAPPER, "generate", "--prompt", "a dashboard", "--quality", "low", "--no-augment", *args], env=self.env)
+
+    def test_says_why_each_higher_member_was_passed_over(self):
+        why = (
+            "served=runway/nano_banana_2.1 bound=runway/nano_banana_2.1 since=2026-12-07T19:21:00Z"
+            " moved=rebind from=google/gemini-nano-banana-2.1 then=no:balance;"
+            " google/gemini-nano-banana-2.1 now=no:balance until=2026-12-07T20:32:25Z by=record ends=recheck"
+        )
+        FakeProxy.drawn = lambda body: ("runway/nano_banana_2.1", "paid:runway/balance", why)
+        out = os.path.join(self.dir, "x.png")
+        r = self.generate("--out", out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(
+            f"imagegen: {out} drawn by runway/nano_banana_2.1 in class image\n"
+            "imagegen:   session bound=runway/nano_banana_2.1 since=2026-12-07T19:21:00Z moved=rebind"
+            " from=google/gemini-nano-banana-2.1 then=no:balance\n"
+            "imagegen:   passed over google/gemini-nano-banana-2.1: now=no:balance"
+            " until=2026-12-07T20:32:25Z by=record ends=recheck\n",
+            r.stderr,
+        )
+        self.assertNotIn("runway/balance", r.stderr)
+
+    def test_a_first_choice_draw_says_nothing_more(self):
+        first_choice = "google/gemini-nano-banana-2.1"
+        why = f"served={first_choice} bound={first_choice} since=2026-12-07T19:31:43Z"
+        FakeProxy.drawn = lambda body: (first_choice, "paid:google/balance", why)
+        out = os.path.join(self.dir, "x.png")
+        r = self.generate("--out", out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"imagegen: {out} drawn by google/gemini-nano-banana-2.1 in class image\n", r.stderr)
+        self.assertNotIn("imagegen:   ", r.stderr)
+
+    def test_each_image_gets_its_own_why(self):
+        FakeProxy.drawn = lambda body: (
+            "google/g,runway/r",
+            "paid:x,paid:y",
+            "served=google/g,served=runway/r; google/g now=no:balance by=record ends=recheck",
+        )
+        r = self.generate("--n", "2", "--out", os.path.join(self.dir, "a.png"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        second = os.path.join(self.dir, "a-2.png")
+        self.assertIn(
+            f"imagegen: {second} drawn by runway/r in class image\n"
+            "imagegen:   passed over google/g: now=no:balance by=record ends=recheck\n",
+            r.stderr,
+        )
+        self.assertEqual(r.stderr.count("passed over"), 1)
 
     def test_generates_through_the_proxy_with_the_helpers_login(self):
         FakeProxy.drawn = lambda body: ("runway/gpt_image_2", "paid:runway/balance")
